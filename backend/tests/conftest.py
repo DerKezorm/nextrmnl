@@ -26,6 +26,7 @@ from app.models import (  # noqa: E402
     ApiKey,
     AuthSession,
     Connection,
+    ConnectionPlace,
     ConnectionShare,
     HostKey,
     Invite,
@@ -47,7 +48,7 @@ PASSWORD = "correct-horse-battery"
 def clean_db() -> Iterator[None]:
     init_db()
     with SessionLocal() as db:
-        for model in (OidcLink, OidcProvider, ApiKey, SessionRecord, VaultPassword, ConnectionShare, Connection, VaultKey, HostKey, Invite, AuthSession, Account, Setting):
+        for model in (OidcLink, OidcProvider, ApiKey, SessionRecord, VaultPassword, ConnectionPlace, ConnectionShare, Connection, VaultKey, HostKey, Invite, AuthSession, Account, Setting):
             db.execute(delete(model))
         db.commit()
     vault.lock_all()

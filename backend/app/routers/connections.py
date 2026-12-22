@@ -4,17 +4,29 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import time
 from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
+from sqlalchemy import delete as sql_delete
 from sqlalchemy import select
 
 from ..deps import CurrentAccount, DbSession
 from ..meldungen import fehler
-from ..models import AUTH_METHODS, Account, Connection, ConnectionShare, HostKey, VaultKey, active_share, utcnow
+from ..models import (
+    AUTH_METHODS,
+    Account,
+    Connection,
+    ConnectionPlace,
+    ConnectionShare,
+    HostKey,
+    VaultKey,
+    active_share,
+    utcnow,
+)
 from ..services import settings_service, targets
 
 logger = logging.getLogger("nextrmnl.connections")
@@ -41,6 +53,15 @@ class ShareEntry(BaseModel):
     expires_at: datetime | None = None
 
 
+#: More ids than this in one order are refused. Far above any list a person keeps.
+ORDER_LIMIT = 10_000
+
+
+class OrderIn(BaseModel):
+    #: The whole list as the browser shows it, first to last.
+    ids: list[int] = Field(max_length=ORDER_LIMIT)
+
+
 class ShareIn(BaseModel):
     #: Who sees the connection, with an end per account. ``account_ids`` is the older form without ends.
     shares: list[ShareEntry] | None = None
@@ -52,13 +73,38 @@ def visible(db: DbSession, account: Account) -> list[Connection]:
         ConnectionShare.account_id == account.id,
         (ConnectionShare.expires_at.is_(None)) | (ConnectionShare.expires_at > utcnow()),
     )
-    return list(
+    rows = list(
         db.scalars(
             select(Connection)
             .where((Connection.owner_id == account.id) | Connection.id.in_(shared_ids))
             .order_by(Connection.group, Connection.name)
         )
     )
+    places = _places(db, account)
+    return _by_hand(rows, places, account) if places else rows
+
+
+def _places(db: DbSession, account: Account) -> dict[int, int]:
+    """The places the account gave by hand, by connection id. Empty: the list is sorted by name."""
+    rows = db.execute(
+        select(ConnectionPlace.connection_id, ConnectionPlace.position).where(ConnectionPlace.account_id == account.id)
+    )
+    return {int(connection_id): int(position) for connection_id, position in rows}
+
+
+def _heading(row: Connection, account: Account) -> tuple[bool, str]:
+    """What a connection stands under in the account's list: its group, or the one heading for what others share."""
+    return (True, "") if row.owner_id != account.id else (False, row.group)
+
+
+def _by_hand(rows: list[Connection], places: dict[int, int], account: Account) -> list[Connection]:
+    """The account's own order. Connections it has not placed yet follow the placed ones, by name as before, and a
+    group stays in one piece where its first connection stands."""
+    rows = sorted(rows, key=lambda row: places.get(row.id, sys.maxsize))
+    first: dict[tuple[bool, str], int] = {}
+    for index, row in enumerate(rows):
+        first.setdefault(_heading(row, account), index)
+    return sorted(rows, key=lambda row: first[_heading(row, account)])
 
 
 def own(db: DbSession, account: Account, connection_id: int) -> Connection:
@@ -137,6 +183,43 @@ def _host_keys(db: DbSession) -> dict[tuple[str, int], HostKey]:
 def list_connections(account: CurrentAccount, db: DbSession) -> list[dict[str, Any]]:
     names, host_keys = _names(db), _host_keys(db)
     return [view(db, account, row, names, host_keys) for row in visible(db, account)]
+
+
+# The routes of the order stand before those with an id in the path: "order" is not an id.
+
+
+@router.get("/order", summary="Is the list in the account's own order, or sorted by name?")
+def order_state(account: CurrentAccount, db: DbSession) -> dict[str, bool]:
+    places = _places(db, account)
+    # A place only counts while its connection is in the list: a share may have ended.
+    return {"manual": bool(places) and any(row.id in places for row in visible(db, account))}
+
+
+def _forget_places(db: DbSession, account: Account) -> None:
+    db.execute(sql_delete(ConnectionPlace).where(ConnectionPlace.account_id == account.id))
+
+
+@router.put("/order", summary="Keep the list in this order")
+def set_order(payload: OrderIn, account: CurrentAccount, db: DbSession) -> list[dict[str, Any]]:
+    # Only what the account sees gets a place, each once. A list from a page that is a moment behind still fits.
+    seen = {row.id for row in visible(db, account)}
+    ids = list(dict.fromkeys(connection_id for connection_id in payload.ids if connection_id in seen))
+    _forget_places(db, account)
+    db.add_all(
+        ConnectionPlace(account_id=account.id, connection_id=connection_id, position=position)
+        for position, connection_id in enumerate(ids)
+    )
+    db.commit()
+    logger.info("Connection order saved account=%s connections=%s", account.name, len(ids))
+    return list_connections(account, db)
+
+
+@router.delete("/order", summary="Sort the list by name again")
+def reset_order(account: CurrentAccount, db: DbSession) -> list[dict[str, Any]]:
+    _forget_places(db, account)
+    db.commit()
+    logger.info("Connection order reset account=%s", account.name)
+    return list_connections(account, db)
 
 
 def _validate(db: DbSession, account: Account, payload: ConnectionIn, own_id: int | None = None) -> None:

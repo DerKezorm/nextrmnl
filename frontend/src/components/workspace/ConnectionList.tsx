@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 
@@ -11,7 +12,9 @@ import { Symbol } from '../Symbol'
 import { Banner, Button } from '../ui'
 import { writeClipboard } from '../../lib/clipboard'
 import { formatDateTime } from '../../lib/format'
+import { headings, moveConnection, moveHeading, placeOfConnection, placeOfHeading, stepConnection, stepHeading, type Heading, type Side } from '../../lib/listOrder'
 import { ImportDialog } from './ImportDialog'
+import { useReorderDrag } from './useReorderDrag'
 
 function ReachDot({ reach }: { reach: Reach }) {
   const { t } = useTranslation()
@@ -21,13 +24,33 @@ function ReachDot({ reach }: { reach: Reach }) {
 }
 
 const MENU_WIDTH = 208
-const MENU_HEIGHT = 208
+const MENU_ITEM_HEIGHT = 36
+const MENU_PADDING = 8
+
+/** Which way a row can still go under its heading, and the step itself. */
+interface RowMove {
+  up: boolean
+  down: boolean
+  by: (step: -1 | 1) => void
+}
+
+/** Alt with an arrow moves the row or the heading that has the focus. */
+function stepOf(event: ReactKeyboardEvent): -1 | 1 | null {
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null
+  return event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : null
+}
+
+/** The line that shows where the dragged row or group would land. */
+function DropLine({ side, between }: { side: Side; between: 'rows' | 'groups' }) {
+  const offset = between === 'rows' ? (side === 'before' ? '-top-0.5' : '-bottom-0.5') : side === 'before' ? '-top-1.5' : '-bottom-1.5'
+  return <span aria-hidden="true" data-drop-line={side} className={'pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-accent-400 ' + offset} />
+}
 
 /**
  * The menu for a row. It is attached to `body`, not inside the list: the list clips anything that
  * extends past its edge, and in the floating version with two connections only the first entry was visible.
  */
-function RowMenu({ connection, anchor, onEdit, onRemove, onClose }: { connection: Connection; anchor: DOMRect; onEdit: (share?: boolean) => void; onRemove: () => void; onClose: () => void }) {
+function RowMenu({ connection, anchor, move, onEdit, onRemove, onClose }: { connection: Connection; anchor: DOMRect; move?: RowMove; onEdit: (share?: boolean) => void; onRemove: () => void; onClose: () => void }) {
   const { t } = useTranslation()
   const { openConnection } = useWorkspace()
   const notify = useNotice()
@@ -58,9 +81,10 @@ function RowMenu({ connection, anchor, onEdit, onRemove, onClose }: { connection
 
   const item = 'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm hover:bg-ink-800'
   const own = !connection.shared_by
-  const upwards = anchor.bottom + MENU_HEIGHT > window.innerHeight
+  const height = MENU_PADDING + MENU_ITEM_HEIGHT * (3 + (own ? 2 : 0) + (move ? 2 : 0))
+  const upwards = anchor.bottom + height > window.innerHeight
   const style = {
-    top: upwards ? Math.max(8, anchor.top - 4 - MENU_HEIGHT) : anchor.bottom + 4,
+    top: upwards ? Math.max(8, anchor.top - 4 - height) : anchor.bottom + 4,
     left: Math.max(8, Math.min(anchor.right - MENU_WIDTH, window.innerWidth - MENU_WIDTH - 8)),
     width: MENU_WIDTH,
   }
@@ -93,6 +117,18 @@ function RowMenu({ connection, anchor, onEdit, onRemove, onClose }: { connection
           {t('list.share')}
         </button>
       )}
+      {move && (
+        <>
+          <button type="button" role="menuitem" disabled={!move.up} className={item + ' disabled:pointer-events-none disabled:opacity-40'} onClick={() => { move.by(-1); onClose() }}>
+            <Symbol name="up" className="h-4 w-4 text-mist-500" />
+            {t('list.moveUp')}
+          </button>
+          <button type="button" role="menuitem" disabled={!move.down} className={item + ' disabled:pointer-events-none disabled:opacity-40'} onClick={() => { move.by(1); onClose() }}>
+            <Symbol name="down" className="h-4 w-4 text-mist-500" />
+            {t('list.moveDown')}
+          </button>
+        </>
+      )}
       {own && (
         <button type="button" role="menuitem" className={item + ' text-bad-500'} onClick={() => { onRemove(); onClose() }}>
           <Symbol name="trash" className="h-4 w-4" />
@@ -107,6 +143,9 @@ function RowMenu({ connection, anchor, onEdit, onRemove, onClose }: { connection
 /**
  * The connections by group. As a card next to the terminal, or collapsed as a
  * floating card over the terminal that closes again after a selection.
+ *
+ * Sorted by name until the account puts it in an order of its own: rows and groups can be dragged, moved with
+ * Alt and an arrow key, and rows through their menu as well. The server keeps that order for the account.
  */
 export function ConnectionList({
   onEdit,
@@ -123,29 +162,78 @@ export function ConnectionList({
 }) {
   const { t } = useTranslation()
   const notify = useNotice()
-  const { connections, connectionsError, reloadConnections, reach, sessions, activeId, openConnection, setListCollapsed } = useWorkspace()
+  const { connections, connectionsError, reloadConnections, manualOrder, reorder, sortByName, reach, sessions, activeId, openConnection, setListCollapsed } = useWorkspace()
   const [query, setQuery] = useState('')
   const [closedGroups, setClosedGroups] = useState<Set<string>>(new Set())
   const [menuFor, setMenuFor] = useState<{ id: number; anchor: DOMRect } | null>(null)
   const [removing, setRemoving] = useState<Connection | null>(null)
   const [busy, setBusy] = useState(false)
   const [importing, setImporting] = useState(false)
+  const [resetting, setResetting] = useState(false)
+  // Said to screen readers after a move; nobody else needs the sentence, the row is where it was put.
+  const [announcement, setAnnouncement] = useState('')
+  const scrollRef = useRef<HTMLDivElement>(null)
+  // The row or heading that was moved with the keyboard keeps the focus, wherever it now stands.
+  const refocus = useRef<string | null>(null)
 
   const activeConnection = sessions.find((s) => s.id === activeId)?.connectionId
   const openConnections = new Set(sessions.filter((s) => s.status === 'open' || s.status === 'connecting').map((s) => s.connectionId))
 
-  const groups = useMemo(() => {
-    const needle = query.trim().toLowerCase()
-    const matching = connections.filter(
-      (c) => !needle || c.name.toLowerCase().includes(needle) || c.host.toLowerCase().includes(needle) || c.user.toLowerCase().includes(needle),
-    )
-    const byGroup = new Map<string, Connection[]>()
-    for (const connection of matching) {
-      const group = connection.shared_by ? t('list.sharedWithMe') : connection.group || t('list.noGroup')
-      byGroup.set(group, [...(byGroup.get(group) ?? []), connection])
+  const needle = query.trim().toLowerCase()
+  // Only the whole list can be put in order: during a search most of it is out of sight.
+  const canReorder = needle === ''
+
+  const groups = useMemo(
+    () => headings(connections.filter((c) => !needle || c.name.toLowerCase().includes(needle) || c.host.toLowerCase().includes(needle) || c.user.toLowerCase().includes(needle))),
+    [connections, needle],
+  )
+  const titleOf = (heading: Heading) => (heading.shared ? t('list.sharedWithMe') : heading.group || t('list.noGroup'))
+
+  function keep(next: Connection[], name: string, place: { position: number; count: number } | null) {
+    if (place) setAnnouncement(t('list.moved', { name, ...place }))
+    reorder(next).catch((error: unknown) => notify(errorMessage(error)))
+  }
+
+  /** `next` is the list after the move, or null when the move leads nowhere. */
+  function moveRow(connection: Connection, next: Connection[] | null): boolean {
+    if (next) keep(next, connection.name, placeOfConnection(next, connection.id))
+    return next !== null
+  }
+
+  function moveGroup(heading: Heading, next: Connection[] | null): boolean {
+    if (next) keep(next, titleOf(heading), placeOfHeading(next, heading.key))
+    return next !== null
+  }
+
+  const drag = useReorderDrag(scrollRef, canReorder, (dragged, place) => {
+    if (dragged.kind === 'item') {
+      const connection = connections.find((c) => String(c.id) === dragged.id)
+      if (connection) moveRow(connection, moveConnection(connections, connection.id, Number(place.id), place.side))
+    } else {
+      const heading = groups.find((entry) => entry.key === dragged.id)
+      if (heading) moveGroup(heading, moveHeading(connections, heading.key, place.id, place.side))
     }
-    return [...byGroup.entries()]
-  }, [connections, query, t])
+  })
+
+  useLayoutEffect(() => {
+    const wanted = refocus.current
+    if (!wanted) return
+    refocus.current = null
+    const target = [...(scrollRef.current?.querySelectorAll<HTMLElement>('[data-order-focus]') ?? [])].find((element) => element.dataset.orderFocus === wanted)
+    if (target && document.activeElement !== target) target.focus()
+  }, [connections])
+
+  async function backToNames() {
+    setBusy(true)
+    try {
+      await sortByName()
+      setResetting(false)
+    } catch (error) {
+      notify(errorMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function remove() {
     if (!removing) return
@@ -207,39 +295,70 @@ export function ConnectionList({
         )}
       </div>
 
-      <div className="nt-scroll min-h-0 flex-1 overflow-y-auto p-2">
+      <div ref={scrollRef} className="nt-scroll min-h-0 flex-1 overflow-y-auto p-2 select-none [-webkit-touch-callout:none]">
         {connectionsError && <div className="p-1"><Banner tone="bad">{connectionsError}</Banner></div>}
         {groups.length === 0 && !connectionsError && <p className="px-3 py-6 text-center text-sm text-mist-500">{connections.length === 0 ? t('list.empty') : t('list.nothingFound')}</p>}
-        {groups.map(([group, items]) => {
-          const closed = closedGroups.has(group)
+        {groups.map((heading) => {
+          const { key, items } = heading
+          const closed = closedGroups.has(key)
+          const groupDragged = drag.dragged?.kind === 'group' && drag.dragged.id === key
           return (
-            <section key={group} className="mb-2">
+            <section key={key} data-order-group={key} className={'relative mb-2 ' + (groupDragged ? 'opacity-40' : '')}>
+              {drag.dragged?.kind === 'group' && drag.place?.id === key && <DropLine side={drag.place.side} between="groups" />}
               <button
                 type="button"
                 aria-expanded={!closed}
+                aria-keyshortcuts={canReorder ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+                data-order-focus={`group:${key}`}
+                onPointerDown={(event) => drag.press(event, 'group', key)}
+                onKeyDown={(event) => {
+                  const step = stepOf(event)
+                  if (step === null || !canReorder) return
+                  event.preventDefault()
+                  if (moveGroup(heading, stepHeading(connections, key, step))) refocus.current = `group:${key}`
+                }}
                 onClick={() =>
                   setClosedGroups((current) => {
                     const next = new Set(current)
-                    if (next.has(group)) next.delete(group)
-                    else next.add(group)
+                    if (next.has(key)) next.delete(key)
+                    else next.add(key)
                     return next
                   })
                 }
                 className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold tracking-wide text-mist-500 uppercase hover:text-mist-200"
               >
                 <Symbol name={closed ? 'chevronRight' : 'chevronDown'} className="h-3.5 w-3.5" />
-                {group}
+                {titleOf(heading)}
                 <span className="ml-auto font-normal tabular-nums">{items.length}</span>
               </button>
               {!closed && (
                 <ul className="flex flex-col gap-0.5">
-                  {items.map((connection) => {
+                  {items.map((connection, index) => {
                     const active = activeConnection === connection.id
                     const running = openConnections.has(connection.id)
+                    const rowDragged = drag.dragged?.kind === 'item' && drag.dragged.id === String(connection.id)
                     return (
-                      <li key={connection.id} className="group relative">
+                      <li
+                        key={connection.id}
+                        data-order-item={connection.id}
+                        data-order-scope={key}
+                        onPointerDown={(event) => {
+                          // The menu button is pressed for its menu, never to drag the row.
+                          if (!(event.target as HTMLElement).closest('[data-menu-toggle]')) drag.press(event, 'item', String(connection.id), key)
+                        }}
+                        className={'group relative ' + (rowDragged ? 'opacity-40' : '')}
+                      >
+                        {drag.dragged?.kind === 'item' && drag.place?.id === String(connection.id) && <DropLine side={drag.place.side} between="rows" />}
                         <button
                           type="button"
+                          aria-keyshortcuts={canReorder ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+                          data-order-focus={`item:${connection.id}`}
+                          onKeyDown={(event) => {
+                            const step = stepOf(event)
+                            if (step === null || !canReorder) return
+                            event.preventDefault()
+                            if (moveRow(connection, stepConnection(connections, connection.id, step))) refocus.current = `item:${connection.id}`
+                          }}
                           onClick={() => {
                             openConnection(connection.id)
                             onPicked?.()
@@ -283,6 +402,11 @@ export function ConnectionList({
                           <RowMenu
                             connection={connection}
                             anchor={menuFor.anchor}
+                            move={
+                              canReorder
+                                ? { up: index > 0, down: index < items.length - 1, by: (step) => void moveRow(connection, stepConnection(connections, connection.id, step)) }
+                                : undefined
+                            }
                             onEdit={(share) => onEdit(connection, share)}
                             onRemove={() => setRemoving(connection)}
                             onClose={() => setMenuFor(null)}
@@ -300,12 +424,40 @@ export function ConnectionList({
 
       <div className="flex items-center justify-between gap-2 border-t border-ink-700 px-3 py-1.5 text-[11px] text-mist-600">
         <span>{t('list.footer', { count: connections.length })}</span>
-        <button type="button" onClick={() => setImporting(true)} className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-mist-500 hover:bg-ink-800 hover:text-mist-100">
-          <Symbol name="import" className="h-3.5 w-3.5" />
-          {t('import.button')}
-        </button>
+        <span className="flex items-center gap-0.5">
+          {manualOrder && (
+            <button type="button" onClick={() => setResetting(true)} className="rounded-full p-1.5 text-mist-500 hover:bg-ink-800 hover:text-mist-100" title={t('list.sortByName')} aria-label={t('list.sortByName')}>
+              <Symbol name="sort" className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <button type="button" onClick={() => setImporting(true)} className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-mist-500 hover:bg-ink-800 hover:text-mist-100">
+            <Symbol name="import" className="h-3.5 w-3.5" />
+            {t('import.button')}
+          </button>
+        </span>
       </div>
+      <p className="sr-only" role="status" aria-live="polite">
+        {announcement}
+      </p>
       {importing && <ImportDialog onClose={() => setImporting(false)} />}
+
+      <Dialog
+        open={resetting}
+        title={t('list.sortByName')}
+        onClose={() => setResetting(false)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setResetting(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button loading={busy} onClick={() => void backToNames()}>
+              {t('list.sortByName')}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-mist-300">{t('list.sortByNameText')}</p>
+      </Dialog>
 
       <Dialog
         open={removing !== null}

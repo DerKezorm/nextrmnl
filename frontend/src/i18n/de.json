@@ -380,7 +380,12 @@
     "title": "Verbindungen",
     "copyLink": "Link kopieren",
     "linkCopied": "Link kopiert. Wer ihn öffnet, wird vor dem Verbinden gefragt.",
-    "linkFailed": "Kopieren hat nicht geklappt."
+    "linkFailed": "Kopieren hat nicht geklappt.",
+    "moveUp": "Nach oben",
+    "moveDown": "Nach unten",
+    "moved": "{{name}} steht jetzt an Stelle {{position}} von {{count}}.",
+    "sortByName": "Nach Namen sortieren",
+    "sortByNameText": "Die Liste steht dann wieder nach Namen, und deine eigene Reihenfolge geht verloren."
   },
   "logs": {
     "alwaysLead": "Was drinsteht: Beginn, Ende, Konto, Ziel und Ergebnis jeder Sitzung, Anmeldungen, Entscheidungen zu Hostschlüsseln, Freigaben, Sicherungen. Bei SFTP der Pfad und die Größe, nie der Inhalt.",

@@ -306,6 +306,22 @@ def active_share(db: Any, connection_id: int, account_id: int) -> ConnectionShar
     return share if share is not None and share.active else None
 
 
+class ConnectionPlace(Base):
+    """Where a connection stands in the list of one account, once that account has put its list in an order of its
+    own. No rows for an account means its list is sorted by name.
+
+    Each account has its own places, because a shared connection stands in several lists. The rows go with the
+    connection and with the account, so a new connection never inherits the place of one that is gone. A table of
+    its own and no column, so that the version before starts on this database unchanged.
+    """
+
+    __tablename__ = "connection_places"
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True)
+    connection_id: Mapped[int] = mapped_column(ForeignKey("connections.id", ondelete="CASCADE"), primary_key=True)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class Passkey(Base):
     """A passkey or security key as the second factor of a password account (WebAuthn). Only the public key is
     stored; the private one never leaves the device. A passkey does not replace the password: the vault opens

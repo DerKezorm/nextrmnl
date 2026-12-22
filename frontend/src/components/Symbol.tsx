@@ -57,6 +57,9 @@ const SYMBOLS = {
   trash: [{ d: 'M5 7h14' }, { d: 'M9.5 7V5h5v2' }, { d: 'M6.5 7l.8 12.1a1 1 0 0 0 1 .9h7.4a1 1 0 0 0 1-.9L17.5 7' }],
   copy: [{ d: 'M8.5 8.5h11v11h-11z' }, { d: 'M15.5 8.5V4.5h-11v11h4' }],
   up: [{ d: 'M12 19V5M5.5 11.5 12 5l6.5 6.5' }],
+  down: [{ d: 'M12 5v14M5.5 12.5 12 19l6.5-6.5' }],
+  // Lines from long to short: back to the order by name.
+  sort: [{ d: 'M4 7h9M4 12h6M4 17h3' }, { d: 'M17 6v12M13.5 14.5 17 18l3.5-3.5' }],
   menu: [{ d: 'M4 7h16M4 12h16M4 17h16' }],
   list: [{ d: 'M9 6.5h11M9 12h11M9 17.5h11' }, { d: 'M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01' }],
   pin: [{ d: 'M9 4h6l-1 5.5 3 3H7l3-3L9 4Z' }, { d: 'M12 12.5V20' }],

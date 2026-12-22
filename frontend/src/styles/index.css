@@ -131,6 +131,13 @@
     scrollbar-width: thin;
     scrollbar-color: var(--color-ink-600) transparent;
   }
+
+  /* A row or a group of the list is being dragged: the pointer shows it everywhere, and no text gets marked. */
+  .nt-reordering,
+  .nt-reordering * {
+    cursor: grabbing !important;
+    user-select: none !important;
+  }
 }
 
 /*

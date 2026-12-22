@@ -38,6 +38,12 @@ interface WorkspaceValue {
   /** The first answer about the connections is in, successful or not. */
   connectionsLoaded: boolean
   reloadConnections: () => Promise<void>
+  /** The list stands in an order the account made itself, not sorted by name. */
+  manualOrder: boolean
+  /** Puts the list in this order: at once on the page, then on the server. Rejects when the server refuses. */
+  reorder: (next: Connection[]) => Promise<void>
+  /** Gives up the own order; the list is sorted by name again. */
+  sortByName: () => Promise<void>
   reach: Record<number, ReachInfo>
   sessions: Session[]
   activeId: string | null
@@ -120,6 +126,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [connections, setConnections] = useState<Connection[]>([])
   const [connectionsError, setConnectionsError] = useState<string | null>(null)
   const [connectionsLoaded, setConnectionsLoaded] = useState(false)
+  const [manualOrder, setManualOrder] = useState(false)
+  // Changes of the order go to the server one after the other, and an answer that an older question brings
+  // never replaces a newer order on the page.
+  const orderChanges = useRef(0)
+  const orderQueue = useRef<Promise<void>>(Promise.resolve())
   const [reach, setReach] = useState<Record<number, ReachInfo>>({})
   const [sessions, setSessions] = useState<Session[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -143,8 +154,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const reloadConnections = useCallback(async () => {
+    const asked = orderChanges.current
     try {
-      setConnections(await api.get<Connection[]>('/api/connections'))
+      const [list, order] = await Promise.all([api.get<Connection[]>('/api/connections'), api.get<{ manual: boolean }>('/api/connections/order')])
+      // The order changed while the server was answering: its own answer is the newer one.
+      if (asked === orderChanges.current) {
+        setConnections(list)
+        setManualOrder(order.manual)
+      }
       setConnectionsError(null)
     } catch (error) {
       setConnectionsError(error instanceof Error ? error.message : String(error))
@@ -152,6 +169,40 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setConnectionsLoaded(true)
     }
   }, [])
+
+  const changeOrder = useCallback(
+    async (ask: () => Promise<Connection[]>, manual: boolean) => {
+      orderChanges.current += 1
+      const mine = orderChanges.current
+      const run = orderQueue.current.then(async () => {
+        // Overtaken while waiting: the newer change carries the whole order, this one need not be sent.
+        if (mine !== orderChanges.current) return
+        try {
+          const saved = await ask()
+          if (mine !== orderChanges.current) return
+          setConnections(saved)
+          setManualOrder(manual)
+        } catch (error) {
+          // The page shows an order the server does not have. Back to what the server says.
+          if (mine === orderChanges.current) await reloadConnections()
+          throw error
+        }
+      })
+      orderQueue.current = run.catch(() => undefined)
+      await run
+    },
+    [reloadConnections],
+  )
+
+  const reorder = useCallback(
+    (next: Connection[]) => {
+      setConnections(next)
+      return changeOrder(() => api.put<Connection[]>('/api/connections/order', { ids: next.map((c) => c.id) }), true)
+    },
+    [changeOrder],
+  )
+
+  const sortByName = useCallback(() => changeOrder(() => api.delete<Connection[]>('/api/connections/order'), false), [changeOrder])
 
   useEffect(() => {
     void reloadConnections()
@@ -374,6 +425,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       connectionsError,
       connectionsLoaded,
       reloadConnections,
+      manualOrder,
+      reorder,
+      sortByName,
       reach,
       sessions,
       activeId,
@@ -396,7 +450,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       broadcast: broadcastOn,
       setBroadcast: setBroadcastState,
     }),
-    [connections, connectionsError, connectionsLoaded, reloadConnections, reach, sessions, activeId, openConnection, openQuick, resume, closeSession, toggleFiles, reportStatus, showPrompt, prompt, answerPrompt, listCollapsed, setListCollapsed, layout, setLayout, panes, showInPane, broadcastOn],
+    [connections, connectionsError, connectionsLoaded, reloadConnections, manualOrder, reorder, sortByName, reach, sessions, activeId, openConnection, openQuick, resume, closeSession, toggleFiles, reportStatus, showPrompt, prompt, answerPrompt, listCollapsed, setListCollapsed, layout, setLayout, panes, showInPane, broadcastOn],
   )
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>

@@ -34,6 +34,10 @@ nextrmnl is part of the nex apps and looks like them.
 - **Commands** kept per account and typed into the terminal with a click, never run: Enter is yours.
 - **Import** from `~/.ssh/config` (hosts, users, ports, ProxyJump) or a PuTTY registry export. Keys and passwords
   stay where they are.
+- **Your own order**: the list is sorted by name until you drag a connection or a whole group where you want it.
+  Alt with the up or down arrow moves the focused one, the menu of a connection does it too, and on a phone a
+  finger that rests on a row picks it up. Every account keeps its own order; a new connection goes to the end of
+  its group, and one click sorts everything by name again.
 - **On a phone**: a key bar with Esc, Tab, Ctrl, Alt and the arrows, and nextrmnl installs as an app.
 - **Direct links** to a connection (`/connect/<id>`) for bookmarks and dashboards; opening one asks before it
   connects.

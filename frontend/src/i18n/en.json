@@ -380,7 +380,12 @@
     "title": "Connections",
     "copyLink": "Copy link",
     "linkCopied": "Link copied. Whoever opens it is asked before connecting.",
-    "linkFailed": "Copying did not work."
+    "linkFailed": "Copying did not work.",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "moved": "{{name}} is now number {{position}} of {{count}}.",
+    "sortByName": "Sort by name",
+    "sortByNameText": "The list is sorted by name again, and the order you made yourself is lost."
   },
   "logs": {
     "alwaysLead": "What is in it: start, end, account, target and result of every session, sign-ins, host key decisions, sharing, backups. For SFTP the path and the size, never the content.",

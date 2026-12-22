@@ -46,8 +46,10 @@ not logged either; account and target are.
 from __future__ import annotations
 
 import asyncio
+import getpass
 import json
 import logging
+import os
 import posixpath
 import secrets
 import stat
@@ -99,6 +101,8 @@ KEEPALIVE_SECONDS = 30
 CHUNK = 64 * 1024
 MAX_JUMPS = 5
 TERM_TYPE = "xterm-256color"
+#: The local user name asyncssh gets when the operating system has none for the uid of this process.
+LOCAL_USER_FALLBACK = "nextrmnl"
 
 # Details, all short English codes the frontend turns into sentences.
 DETAIL_TARGET = "target_not_allowed"
@@ -133,6 +137,22 @@ WS_TAKEN_OVER = 4409
 #: Seconds per minute of ``detach_minutes``; the tests shorten it.
 MINUTE = 60.0
 #: Seconds per minute of `detach_minutes`; the tests shorten it.
+
+
+def ensure_local_username() -> None:
+    """Gives the process a local user name when the operating system has none for its uid. Called once at start.
+
+    asyncssh asks for the local user name on every connect, before a socket is opened, and gives up without one.
+    A container started under an arbitrary uid (TrueNAS apps, Kubernetes ``runAsUser``, OpenShift, ``user:`` in a
+    compose file) has no passwd entry and usually no ``LOGNAME`` either, so no connection ever left the process.
+    The name itself is never used: the remote user is always given and no ssh config is read. Any name will do.
+    """
+    try:
+        getpass.getuser()
+    except (KeyError, OSError):
+        os.environ["LOGNAME"] = LOCAL_USER_FALLBACK
+        uid = os.getuid() if hasattr(os, "getuid") else "-"
+        logger.info("No user name for uid=%s, outgoing connections run as LOGNAME=%s", uid, LOCAL_USER_FALLBACK)
 
 
 class SessionEnded(Exception):
@@ -308,6 +328,18 @@ def _classify(error: BaseException) -> SessionEnded:
         return SessionEnded(END_FAILED, DETAIL_UNREACHABLE)
     logger.exception("Unexpected error while connecting")
     return SessionEnded(END_FAILED, DETAIL_INTERNAL)
+
+
+def _cause(error: BaseException) -> str:
+    """What a failed connect was, for the log: the class of the error and, where there is one, its number.
+
+    ``unreachable`` alone does not tell a refused port from a name that does not resolve or from a failure before
+    any socket was opened. The text of the error stays out: for an OSError it is in the language of the operating
+    system, for an SSH error it may be what the server sent.
+    """
+    name = type(error).__name__
+    number = error.errno if isinstance(error, OSError) else None
+    return name if number is None else f"{name} errno={number}"
 
 
 _sessions: dict[str, SshSession] = {}
@@ -682,7 +714,13 @@ class SshSession:
 
     def _failed(self, target: Target, error: BaseException) -> SessionEnded:
         ended = _classify(error)
-        logger.info("Connect failed account=%s target=%s detail=%s", self.account_name, target.label, ended.detail)
+        logger.info(
+            "Connect failed account=%s target=%s detail=%s cause=%s",
+            self.account_name,
+            target.label,
+            ended.detail,
+            _cause(error),
+        )
         return ended
 
     async def _hostkey_dialog(

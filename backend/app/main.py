@@ -126,6 +126,11 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     get_settings().resolved_secret_key()
     logs.attach_store(_read_log_mode, _write_log_mode)
     logs.apply_stored_mode()
+    if sessions_router is not None:
+        from .services import ssh
+
+        # A container may run under a uid without a name; asyncssh needs one before it opens a connection.
+        ssh.ensure_local_username()
     if restored:
         with SessionLocal() as db:
             from sqlalchemy import delete
